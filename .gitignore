@@ -1,0 +1,16 @@
+.DS_Store
+mobile/build/
+mobile/.dart_tool/
+mobile/.flutter-plugins-dependencies
+mobile/android/app/google-services.json
+mobile/ios/Runner/GoogleService-Info.plist
+firebase/node_modules/
+firebase/**/*-debug.log
+firebase/.env*
+**/serviceAccount*.json
+ml_training/build/
+ml_training/.venv/
+__pycache__/
+
+# Local passwords
+mobile/secrets.json

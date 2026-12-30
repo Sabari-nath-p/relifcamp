@@ -1,0 +1,321 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if request.auth != null && request.auth.token.get('email', '') == 'seeder@relifcamp.app';
+    }
+
+    function citizenRecord(id) { return get(/databases/$(database)/documents/citizens/$(id)).data; }
+    function uid() { return request.auth.uid; }
+    function user() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function active() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && user().status == 'active';
+    }
+    function hasRole(role) { return active() && user().role == role; }
+    function admin() { return hasRole('admin'); }
+    function officer() { return hasRole('officer'); }
+    function volunteer() { return hasRole('volunteer'); }
+    function manager() { return hasRole('godown_manager'); }
+    function citizen() { return hasRole('citizen'); }
+    function staff() { return active() && user().role != 'citizen'; }
+    function officerOf(localBodyId) { return officer() && localBodyId in user().localBodyIds; }
+    function volunteerOf(campId) { return volunteer() && user().campId == campId; }
+    function managerOf(godownId) { return manager() && godownId in user().godownIds; }
+    function myCitizen() { return get(/databases/$(database)/documents/citizens/$(user().citizenId)).data; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function onlyChanges(fields) { return changed().hasOnly(fields); }
+    function unchanged(fields) { return !changed().hasAny(fields); }
+    function stamped() { return request.resource.data.updatedBy == request.auth.uid && request.resource.data.updatedAt == request.time; }
+    function count(value) { return value is int && value >= 0; }
+    function phoneMatches(record) {
+      return 'phone_number' in request.auth.token
+        && record.phoneDigits == request.auth.token.phone_number[request.auth.token.phone_number.size() - 10 : request.auth.token.phone_number.size()];
+    }
+
+    match /users/{userId} {
+      allow get: if request.auth != null && (uid() == userId || admin());
+      allow list: if admin();
+      allow create: if stamped() && (
+        (admin() && request.resource.data.role in ['officer', 'volunteer', 'godown_manager'])
+        || (request.auth != null && uid() == userId
+          && request.resource.data.keys().hasOnly(['role', 'name', 'phone', 'citizenId', 'dob', 'status', 'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+          && request.resource.data.role == 'citizen'
+          && request.resource.data.status == 'active'
+          && citizenRecord(request.resource.data.citizenId).dob == request.resource.data.dob
+          && phoneMatches(citizenRecord(request.resource.data.citizenId))
+          && citizenRecord(request.resource.data.citizenId).get('accountUid', uid()) in [uid(), null])
+      );
+      allow update: if stamped() && (
+        (admin() && resource.data.role in ['officer', 'volunteer', 'godown_manager'] && request.resource.data.role in ['officer', 'volunteer', 'godown_manager'])
+        || (active() && uid() == userId && onlyChanges(['phone', 'address', 'emergencyContact', 'updatedAt', 'updatedBy'])
+          && (user().role != 'citizen' || unchanged(['phone'])))
+      );
+    }
+
+    match /districts/{id} { allow read: if active(); allow create, update: if admin() && stamped(); }
+    match /blocks/{id} { allow read: if active(); allow create, update: if admin() && stamped(); }
+    match /local_bodies/{id} { allow read: if active(); allow create, update: if admin() && stamped(); }
+    match /wards/{id} { allow read: if active(); allow create, update: if admin() && stamped(); }
+
+    match /camps/{id} {
+      allow read: if active();
+      allow create: if admin() && stamped() && request.resource.data.occupancy == 0 && request.resource.data.maxCapacity > 0;
+      allow update: if stamped()
+        && count(request.resource.data.occupancy)
+        && request.resource.data.occupancy <= request.resource.data.maxCapacity
+        && (admin() || (volunteer() && onlyChanges(['occupancy', 'status', 'updatedAt', 'updatedBy'])
+          && (unchanged(['status']) || request.resource.data.status in ['active', 'full'])));
+    }
+
+    match /godowns/{id} {
+      allow read: if staff();
+      allow create, update: if admin() && stamped();
+    }
+
+    match /items/{id} {
+      allow read: if active();
+      allow create: if (admin() || manager()) && stamped() && request.resource.data.packageSize is int && request.resource.data.packageSize > 0;
+      allow update: if (admin() || manager()) && stamped() && unchanged(['packageSize', 'unit']);
+    }
+
+    match /nutrition_rules/{id} {
+      allow read: if admin() || manager();
+      allow create, update: if admin() && stamped() && request.resource.data.dailyRequirement is int && request.resource.data.dailyRequirement > 0;
+    }
+    match /priority_settings/{id} { allow read: if admin() || manager(); allow create, update: if admin() && stamped(); }
+    match /app_settings/{id} { allow read: if active(); allow create, update: if admin() && stamped(); }
+    match /model_metadata/{id} { allow read: if admin() || manager(); allow create, update: if admin() && stamped(); }
+
+    match /households/{id} {
+      allow get: if admin() || (officer() && (resource == null || resource.data.localBodyId in user().localBodyIds))
+        || (citizen() && myCitizen().householdId == id);
+      allow list: if admin() || (officer() && resource.data.localBodyId in user().localBodyIds);
+      allow create: if stamped() && (admin() || officerOf(request.resource.data.localBodyId));
+      allow update: if stamped() && unchanged(['localBodyId']) && (admin() || officerOf(resource.data.localBodyId));
+    }
+
+    match /citizens/{id} {
+      allow read: if admin() || officerOf(resource.data.localBodyId)
+        || (citizen() && resource.data.householdId == myCitizen().householdId);
+      allow create: if stamped() && (admin() || officerOf(request.resource.data.localBodyId));
+      allow update: if stamped() && (
+        admin()
+        || (officerOf(resource.data.localBodyId) && officerOf(request.resource.data.localBodyId))
+        || (volunteer() && onlyChanges(['currentCampId', 'currentMemberId', 'updatedAt', 'updatedBy']))
+        || (request.auth != null && onlyChanges(['accountUid', 'updatedAt', 'updatedBy'])
+          && request.resource.data.accountUid == uid()
+          && resource.data.get('accountUid', uid()) in [uid(), null]
+          && phoneMatches(resource.data)
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.citizenId == id)
+      );
+    }
+
+    match /citizen_directory/{id} {
+      allow read: if admin() || volunteer() || officerOf(resource.data.localBodyId);
+      allow create: if stamped() && (admin() || officerOf(request.resource.data.localBodyId));
+      allow update: if stamped() && (
+        admin()
+        || (officerOf(resource.data.localBodyId) && officerOf(request.resource.data.localBodyId))
+        || (volunteer() && onlyChanges(['currentCampId', 'currentMemberId', 'updatedAt', 'updatedBy']))
+      );
+    }
+
+    match /citizen_private/{id} {
+      allow read: if admin() || officerOf(resource.data.localBodyId) || (citizen() && user().citizenId == id);
+      allow create: if stamped() && (admin() || officerOf(request.resource.data.localBodyId));
+      allow update: if stamped() && (admin() || (officerOf(resource.data.localBodyId) && officerOf(request.resource.data.localBodyId)));
+    }
+
+    match /citizen_health/{id} {
+      allow get: if volunteer() || admin() || officerOf(resource.data.localBodyId) || (citizen() && user().citizenId == id);
+      allow list: if admin() || officerOf(resource.data.localBodyId);
+      allow create: if stamped() && (admin() || officerOf(request.resource.data.localBodyId));
+      allow update: if stamped() && (admin() || (officerOf(resource.data.localBodyId) && officerOf(request.resource.data.localBodyId)));
+    }
+
+    match /identity_keys/{id} {
+      allow get: if admin() || officer() || volunteer();
+      allow create, update: if stamped() && (admin() || officer());
+    }
+
+    match /citizen_requests/{id} {
+      allow get: if admin()
+        || (volunteer() && (resource == null || resource.data.campId == user().campId))
+        || (citizen() && resource.data.submittedBy == uid());
+      allow list: if admin() || volunteerOf(resource.data.campId)
+        || (citizen() && resource.data.submittedBy == uid());
+      allow create: if stamped() && request.resource.data.status == 'pending' && request.resource.data.submittedBy == uid() && (
+        (volunteerOf(request.resource.data.campId) && request.resource.data.type == 'registration')
+        || (citizen() && request.resource.data.type == 'correction' && request.resource.data.citizenId == user().citizenId)
+      );
+      allow update: if stamped() && (
+        admin()
+        || (volunteerOf(resource.data.campId) && resource.data.status == 'correction_required' && request.resource.data.status == 'pending')
+        || (volunteer() && onlyChanges(['memberId', 'campId', 'updatedAt', 'updatedBy']) && request.resource.data.campId == user().campId)
+      );
+    }
+
+    match /camp_assignments/{id} {
+      allow read: if admin() || (active() && uid() == id);
+      allow create, update: if admin() && stamped();
+    }
+
+    match /camp_members/{id} {
+      allow read: if admin() || volunteerOf(resource.data.campId)
+        || (volunteer() && resource.data.transferRequest != null && resource.data.transferRequest.toCampId == user().campId)
+        || (officer() && resource.data.localBodyId in user().localBodyIds)
+        || (citizen() && resource.data.citizenId == user().citizenId);
+      allow create: if stamped() && request.resource.data.status == 'active'
+        && (admin() || volunteerOf(request.resource.data.campId));
+      allow update: if stamped() && unchanged(['campId']) && (
+        admin()
+        || volunteerOf(resource.data.campId)
+        || (volunteer() && resource.data.transferRequest != null && resource.data.transferRequest.toCampId == user().campId
+          && (request.resource.data.status == 'transferred'
+            || (onlyChanges(['transferRequest', 'updatedAt', 'updatedBy']) && request.resource.data.transferRequest == null)))
+      );
+    }
+
+    match /active_admissions/{id} {
+      allow get: if admin() || volunteer();
+      allow create, update: if stamped() && (admin() || volunteer());
+      allow delete: if admin() || volunteer();
+    }
+
+    match /camp_demand_summaries/{id} {
+      allow get: if admin() || manager() || volunteer();
+      allow list: if admin() || manager() || volunteerOf(id);
+      allow create, update: if stamped() && (admin() || manager() || volunteer())
+        && request.resource.data.campId == id
+        && count(request.resource.data.population)
+        && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
+    }
+
+    match /camp_inventory/{id} {
+      allow get: if admin() || manager() || (volunteer() && (resource == null || resource.data.campId == user().campId));
+      allow list: if admin() || manager() || volunteerOf(resource.data.campId);
+      allow create, update: if stamped() && count(request.resource.data.quantity)
+        && (admin() || volunteerOf(request.resource.data.campId));
+    }
+
+    match /stock_batches/{id} {
+      function balanced() {
+        return count(request.resource.data.available) && count(request.resource.data.reserved)
+          && request.resource.data.quantity == request.resource.data.available + request.resource.data.reserved;
+      }
+      allow read: if admin() || managerOf(resource.data.godownId);
+      allow create: if stamped() && balanced() && (admin() || managerOf(request.resource.data.godownId));
+      allow update: if stamped() && balanced() && unchanged(['godownId', 'itemId', 'packageSize'])
+        && (admin() || managerOf(resource.data.godownId));
+    }
+
+    match /stock_transactions/{id} {
+      allow read: if admin() || managerOf(resource.data.godownId);
+      allow create: if stamped() && (admin() || managerOf(request.resource.data.godownId));
+    }
+
+    match /supply_requests/{id} {
+      allow get: if admin() || manager() || volunteerOf(resource.data.campId);
+      allow list: if admin() || manager() || volunteerOf(resource.data.campId);
+      allow create: if stamped() && request.resource.data.status == 'pending'
+        && (admin() || volunteerOf(request.resource.data.campId));
+      allow update: if stamped() && onlyChanges(['items', 'status', 'updatedAt', 'updatedBy'])
+        && (admin() || manager() || volunteerOf(resource.data.campId));
+    }
+
+    match /allocations/{id} {
+      allow read: if admin() || managerOf(resource.data.godownId)
+        || (volunteer() && user().campId in resource.data.campIds);
+      allow create: if stamped() && (admin() || managerOf(request.resource.data.godownId));
+    }
+
+    match /allocation_items/{id} {
+      allow read: if admin() || manager() || volunteerOf(resource.data.campId);
+      allow create: if stamped() && request.resource.data.status == 'reserved' && count(request.resource.data.quantity)
+        && (admin() || managerOf(request.resource.data.godownId));
+      allow update: if stamped() && (
+        admin()
+        || (managerOf(resource.data.godownId) && onlyChanges(['quantity', 'status', 'shipmentId', 'updatedAt', 'updatedBy']))
+        || (volunteerOf(resource.data.campId) && onlyChanges(['status', 'updatedAt', 'updatedBy'])
+          && resource.data.status == 'dispatched' && request.resource.data.status == 'received')
+      );
+    }
+
+    match /shipments/{id} {
+      function nextStages() {
+        return {
+          'reserved': ['packing'],
+          'packing': ['packed'],
+          'packed': ['dispatched'],
+          'dispatched': ['in_transit', 'arrived'],
+          'in_transit': ['in_transit', 'arrived']
+        }.get(resource.data.status, []);
+      }
+      function receiving() {
+        return resource.data.status in ['dispatched', 'in_transit', 'arrived'] && request.resource.data.status == 'received';
+      }
+      allow read: if admin() || managerOf(resource.data.godownId) || volunteerOf(resource.data.campId);
+      allow create: if stamped() && request.resource.data.status == 'reserved'
+        && (admin() || managerOf(request.resource.data.godownId));
+      allow update: if stamped() && unchanged(['campId', 'godownId', 'allocationId']) && (
+        ((admin() || managerOf(resource.data.godownId)) && request.resource.data.status in nextStages())
+        || ((admin() || volunteerOf(resource.data.campId)) && receiving()
+          && onlyChanges(['status', 'items', 'receiptNotes', 'evidenceUrl', 'receivedAt', 'hasDiscrepancy', 'updatedAt', 'updatedBy']))
+      );
+    }
+
+    match /shipment_events/{id} {
+      allow read: if admin() || managerOf(resource.data.godownId) || volunteerOf(resource.data.campId);
+      allow create: if stamped() && (
+        admin() || managerOf(request.resource.data.godownId)
+        || (volunteerOf(request.resource.data.campId) && request.resource.data.stage in ['arrived', 'received'])
+      );
+    }
+
+    match /distributions/{id} {
+      allow read: if admin() || volunteerOf(resource.data.campId)
+        || (citizen() && (resource.data.citizenId == user().citizenId || resource.data.householdId == myCitizen().householdId));
+      allow create: if stamped() && count(request.resource.data.quantity)
+        && (admin() || volunteerOf(request.resource.data.campId));
+    }
+
+    match /demand_history/{id} {
+      allow read: if admin() || manager();
+      allow create: if stamped() && (admin() || volunteer());
+    }
+
+    match /idempotency/{id} {
+      allow get: if active() && id.matches(request.auth.uid + '_.*');
+      allow create: if active() && stamped() && id.matches(request.auth.uid + '_.*');
+    }
+
+    match /notifications/{id} {
+      function addressedToMe() {
+        return resource.data.audience == 'uid:' + uid()
+          || resource.data.audience == 'role:' + user().role
+          || (user().role == 'volunteer' && resource.data.audience == 'camp:' + user().campId)
+          || (user().role == 'citizen' && (
+            resource.data.audience == 'citizen:' + user().citizenId
+            || resource.data.audience == 'household:' + myCitizen().householdId
+            || resource.data.audience == 'members:' + myCitizen().get('currentCampId', '')
+          ));
+      }
+      allow read: if active() && addressedToMe();
+      allow create: if active() && stamped()
+        && request.resource.data.title.size() <= 100
+        && request.resource.data.body.size() <= 400
+        && request.resource.data.readBy.size() == 0
+        && (user().role != 'citizen' || request.resource.data.audience == 'role:admin');
+      allow update: if active() && addressedToMe() && onlyChanges(['readBy'])
+        && request.resource.data.readBy.hasAll(resource.data.readBy)
+        && request.resource.data.readBy.removeAll(resource.data.readBy).hasOnly([uid()]);
+    }
+
+    match /audit_logs/{id} {
+      allow read: if admin();
+      allow create: if staff() && stamped() && request.resource.data.createdBy == uid();
+    }
+  }
+}

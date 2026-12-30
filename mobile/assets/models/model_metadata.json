@@ -1,0 +1,112 @@
+{
+  "version": "1.0.0",
+  "featureOrder": [
+    "shortageSeverity",
+    "vulnerableUnmetNeed",
+    "requestUrgency",
+    "timeSinceDelivery",
+    "populationDemand",
+    "recentAdmissions",
+    "stockCoverage",
+    "outstandingRequestRatio"
+  ],
+  "normalization": {
+    "shortageSeverity": "unmet eligible demand / total eligible demand",
+    "vulnerableUnmetNeed": "people with documented unmet special requirements / population",
+    "requestUrgency": "normal=0, high=0.5, critical=1",
+    "timeSinceDelivery": "min(hours / 72, 1)",
+    "populationDemand": "min(population / 500, 1)",
+    "recentAdmissions": "min(admissions in 24h / max(population, 1), 1)",
+    "stockCoverage": "min(available eligible stock / total eligible demand, 1)",
+    "outstandingRequestRatio": "min(unfulfilled requested quantity / total eligible demand, 1)"
+  },
+  "inputShape": [
+    1,
+    8
+  ],
+  "outputShape": [
+    1,
+    1
+  ],
+  "dataType": "float32",
+  "outputScale": 100,
+  "policyWeights": {
+    "shortageSeverity": 0.35,
+    "vulnerableUnmetNeed": 0.25,
+    "requestUrgency": 0.2,
+    "timeSinceDelivery": 0.1,
+    "populationDemand": 0.1
+  },
+  "missingDeliveryHours": 72,
+  "training": {
+    "seed": 20260101,
+    "data": "synthetic surrogate of the baseline policy; not evidence of real-world accuracy"
+  },
+  "verificationSamples": [
+    {
+      "input": [
+        0.69429,
+        0.474026,
+        0.5,
+        1.0,
+        1.0,
+        0.230519,
+        0.30571,
+        1.0
+      ],
+      "output": 65.9692
+    },
+    {
+      "input": [
+        0.568952,
+        0.217914,
+        0.5,
+        0.225297,
+        1.0,
+        0.040107,
+        0.431048,
+        0.218583
+      ],
+      "output": 47.5341
+    },
+    {
+      "input": [
+        0.522123,
+        0.488652,
+        0.0,
+        0.407761,
+        1.0,
+        0.078772,
+        0.477877,
+        0.385559
+      ],
+      "output": 44.4565
+    },
+    {
+      "input": [
+        0.945115,
+        0.170861,
+        0.0,
+        0.754389,
+        1.0,
+        0.176159,
+        0.054885,
+        0.70105
+      ],
+      "output": 54.9772
+    },
+    {
+      "input": [
+        0.590004,
+        0.222695,
+        0.0,
+        0.299121,
+        1.0,
+        0.231206,
+        0.409996,
+        0.852342
+      ],
+      "output": 39.084
+    }
+  ]
+}
